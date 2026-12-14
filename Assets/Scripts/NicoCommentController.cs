@@ -78,13 +78,17 @@ public class NicoCommentController : MonoBehaviour
                 foreach (Dictionary<string, object> comment in row["comments"] as IList)
                 {
                     int vpos = (int)(long)comment["vposMs"];
-                    vpos -= startTime * 100;
+                    // vposMsはミリ秒、startTimeは秒
+                    vpos -= startTime * 1000;
                     if(vpos < 0){
                         continue;
                     }
-                    commentDatas[index].Add(new CommentData((string)comment["body"], vpos, comment["commands"] as List<object>, 0));
+                    int score = comment.ContainsKey("score") && comment["score"] != null ? (int)(long)comment["score"] : 0;
+                    var commands = comment["commands"] as List<object> ?? new List<object>();
+                    commentDatas[index].Add(new CommentData((string)comment["body"], vpos, commands, score));
                 }
             }
+            Debug.Log("コメント読み込み index:" + index + " 件数:" + commentDatas[index].Count);
             //ソート
             commentDatas[index].Sort((a,b)=> a.vpos - b.vpos);
         }catch (Exception e){

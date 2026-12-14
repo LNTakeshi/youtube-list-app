@@ -25,6 +25,7 @@ public class YoutubeListPlay : MonoBehaviour
         movie,
         spotify,
         deleted,
+        ngword,
     }
 
     private class Movie{
@@ -110,7 +111,8 @@ public class YoutubeListPlay : MonoBehaviour
             Debug.Log("ファイル再生準備開始");
             currentStatus = CurrentStatus.loading;
 
-            if((movieList[currentIndex].fileType != FileType.spotify && spotify.isEnable) && (!IsFileExist(movieList[currentIndex].filePath)) || IsNextMovieSkipped()){
+            if(movieList[currentIndex].fileType == FileType.ngword ||
+                ((movieList[currentIndex].fileType != FileType.spotify && spotify.isEnable) && !IsFileExist(movieList[currentIndex].filePath)) || IsNextMovieSkipped()){
                 Debug.Log("ファイルなし");
                 StartCoroutine(ShowTitlePanel((IsNextMovieSkipped() ? "スキップされました：" : "再生失敗のためスキップされました：") +movieList[currentIndex].title, movieList[currentIndex].username));
                 currentIndex++;
@@ -409,6 +411,17 @@ public class YoutubeListPlay : MonoBehaviour
                         movie.username = jsonList[loadingIndex].username;
                         movie.startTimePadding = jsonList[loadingIndex].startTime;
 
+                        if (ContainsNgWord(movie.title))
+                        {
+                            movie.fileType = FileType.ngword;
+                            loadingIndex++;
+                            movieList.Add(movie);
+                            addMoviePanel.transform.Find("TitleText").GetComponent<Text>().text = "動画登録失敗:" + movie.title;
+                            addMoviePanel.transform.Find("InfoText").GetComponent<Text>().text = movie.username;
+                            StartCoroutine(ShowAddMoviePanel());
+                            continue;
+                        }
+
                         string fileExtension = "";
                         if(jsonList[loadingIndex].url.StartsWith("https://soundcloud.com")){
                             movie.fileType = FileType.sound;
@@ -464,26 +477,29 @@ public class YoutubeListPlay : MonoBehaviour
                             inactiveObject.transform.Find("InfoText").GetComponent<Text>().text = movie.username != "" ? movie.username : "お名前未入力";
                             var url =  jsonList[loadingIndex].url.Split('/').Last();
                             Debug.Log(url);
-                            UnityWebRequest commentRequest = UnityWebRequest.Get("https://www.nicovideo.jp/watch/" + url);
+                            // 視聴ページのHTMLにserver-responseが埋め込まれなくなったため、視聴APIからnvComment情報を取得する
+                            url = url.Split('?')[0];
+                            string actionTrackId = RandomAlphaNumeric(10) + "_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                            UnityWebRequest commentRequest = UnityWebRequest.Get("https://www.nicovideo.jp/api/watch/v3_guest/" + url + "?actionTrackId=" + actionTrackId);
+                            commentRequest.SetRequestHeader("X-Frontend-Id", "6");
+                            commentRequest.SetRequestHeader("X-Frontend-Version", "0");
                             commentRequest.downloadHandler = (DownloadHandler)new DownloadHandlerBuffer();
                             yield return commentRequest.SendWebRequest();
-                            var parser = new HtmlParser();
-                            var htmlDocument = parser.ParseDocument(commentRequest.downloadHandler.text);
                             string threadKey = null;
                             string parameters = null;
+                            string commentServer = "https://public.nvcomment.nicovideo.jp";
                             try{
-                                IHtmlCollection<IElement> elements = htmlDocument.GetElementsByName("server-response");
-                                IElement element = elements[0];
-                                Dictionary<string, object> commentJson = Json.Deserialize(element.GetAttribute("content")) as Dictionary<string, object>;
-
-                                var data = commentJson.First(key => key.Key == "data").Value as Dictionary<string, object>;
-                                var response = data.First(key => key.Key == "response").Value as Dictionary<string, object>;
-                                var comment = response.First(key => key.Key == "comment").Value as Dictionary<string, object>;
-                                var nvComment = comment.First(key => key.Key == "nvComment").Value as Dictionary<string, object>;
+                                Dictionary<string, object> watchJson = Json.Deserialize(commentRequest.downloadHandler.text) as Dictionary<string, object>;
+                                var data = watchJson["data"] as Dictionary<string, object>;
+                                var comment = data["comment"] as Dictionary<string, object>;
+                                var nvComment = comment["nvComment"] as Dictionary<string, object>;
                                 threadKey = nvComment["threadKey"] as string;
                                 parameters = Json.Serialize(nvComment["params"]);
+                                if(nvComment.ContainsKey("server") && !string.IsNullOrEmpty(nvComment["server"] as string)){
+                                    commentServer = nvComment["server"] as string;
+                                }
                             }catch (Exception e){
-                                Debug.Log(e);
+                                Debug.Log("視聴APIの解析に失敗 code:" + commentRequest.responseCode + " error:" + commentRequest.error + " " + e);
                             }
                             Debug.Log("threadKey:" + threadKey);
 
@@ -498,7 +514,7 @@ public class YoutubeListPlay : MonoBehaviour
     ""params"": {parameters},
     ""additionals"": {{}}
 }}";
-                                commentRequest =  new UnityWebRequest("https://public.nvcomment.nicovideo.jp/v1/threads");
+                                commentRequest =  new UnityWebRequest(commentServer + "/v1/threads");
                                 commentRequest.method = "POST";
                                 commentRequest.SetRequestHeader("x-client-os-type", "others");
                                 commentRequest.SetRequestHeader("X-Frontend-Id", "6");
@@ -565,10 +581,10 @@ public class YoutubeListPlay : MonoBehaviour
                         }else{
                             pInfo = new Windows.ProcessStartInfo();
                             pInfo.FileName = ffmpegPath;
-                            pInfo.Arguments = "-i \"" +movie.filePath + "\" -af \"loudnorm=I=-14:TP=-3:LRA=4\" -max_muxing_queue_size 9999 -c:a aac ";
+                            pInfo.Arguments = "-i \"" +movie.filePath + "\" -af \"loudnorm=I=-14:TP=-3:LRA=4\" -max_muxing_queue_size 9999 -c:a aac -b:a 192k ";
                             if(needVideoEncode){
                                 Debug.Log("動画のエンコードを行います");
-                                pInfo.Arguments += " -profile:v baseline -c:v h264_nvenc ";
+                                pInfo.Arguments += " -profile:v baseline -c:v h264_nvenc -rc vbr -cq 18 ";
                             } else {
                                 pInfo.Arguments += " -c:v copy ";
                             }
@@ -809,6 +825,26 @@ public class YoutubeListPlay : MonoBehaviour
             m => Uri.UnescapeDataString(m.Groups[2].Value),
             m => Uri.UnescapeDataString(m.Groups[3].Value)
         );
+    }
+
+    private static string RandomAlphaNumeric(int length)
+    {
+        const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        var random = new System.Random();
+        return new string(Enumerable.Range(0, length).Select(_ => chars[random.Next(chars.Length)]).ToArray());
+    }
+
+    private bool ContainsNgWord(string title)
+    {
+        string ngWordsPath = Directory.GetCurrentDirectory() + "/ngwords.txt";
+        if (!File.Exists(ngWordsPath)) return false;
+
+        foreach (string line in File.ReadAllLines(ngWordsPath))
+        {
+            if (!string.IsNullOrWhiteSpace(line) && title.Contains(line.Trim()))
+                return true;
+        }
+        return false;
     }
 
     static void AppendLog(string filePath, string message)
